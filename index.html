@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>공원 방문객 AI 카운터 (전면카메라 CCTV)</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <!-- TensorFlow.js & COCO-SSD 모델 (브라우저 내 실시간 사람 탐지) -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 상단 헤더 -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="status-dot" id="statusDot"></span>
+        <div>
+          <h1>공원 방문객 유입 AI 카운터</h1>
+          <p class="subtitle" id="statusText">AI 모델 준비 중...</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <select id="cameraSelect" class="select-input" title="카메라 선택">
+          <option value="">전면 카메라 (기본)</option>
+        </select>
+        <button id="switchCameraBtn" class="btn btn-secondary" title="전면/후면 카메라 전환">
+          전/후면 전환
+        </button>
+        <button id="toggleCameraBtn" class="btn btn-primary" disabled>
+          카메라 시작
+        </button>
+        <button id="exportCsvBtn" class="btn btn-secondary">
+          CSV 내보내기
+        </button>
+        <button id="resetStatsBtn" class="btn btn-danger-outline">
+          카운트 초기화
+        </button>
+      </div>
+    </header>
+
+    <!-- 메인 대시보드 -->
+    <main class="dashboard">
+      <!-- 왼쪽: 실시간 카메라 뷰 + 컨트롤 -->
+      <section class="camera-panel card">
+        <div class="panel-header">
+          <div class="panel-title-group">
+            <h2>실시간 카메라 모니터링</h2>
+            <span class="badge" id="fpsBadge">0 FPS</span>
+            <span class="badge badge-info" id="activePeopleBadge">화면 내 인원: 0명</span>
+          </div>
+          <div class="panel-controls-inline">
+            <label class="toggle-label">
+              <input type="checkbox" id="mirrorToggle" checked />
+              <span>좌우 반전 (거울 모드)</span>
+            </label>
+            <label class="toggle-label">
+              <input type="checkbox" id="showTrailToggle" checked />
+              <span>이동 궤적 표시</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="video-stage" id="videoStage">
+          <video id="webcamVideo" autoplay playsinline muted></video>
+          <canvas id="overlayCanvas"></canvas>
+
+          <div class="stage-placeholder" id="stagePlaceholder">
+            <div class="placeholder-icon">📷</div>
+            <p class="placeholder-title">카메라 대기 중</p>
+            <p class="placeholder-desc">
+              AI 모델 로드가 완료되면 <strong>카메라 시작</strong> 버튼을 눌러<br />
+              현재 기기의 카메라로 공원 입구 방문객을 카운팅하세요.<br />영상은 기기에서 분석하며, 통계는 이 브라우저에 저장됩니다.
+            </p>
+          </div>
+        </div>
+
+        <!-- 카운팅 라인 설정 바 -->
+        <div class="line-controls">
+          <div class="control-group">
+            <label for="lineOrientation">기준선 방향</label>
+            <select id="lineOrientation" class="select-input">
+              <option value="vertical">세로선 (좌 ↔ 우 이동)</option>
+              <option value="horizontal">가로선 (상 ↔ 하 이동)</option>
+            </select>
+          </div>
+
+          <div class="control-group">
+            <label for="inDirection">공원 유입(IN) 방향</label>
+            <select id="inDirection" class="select-input">
+              <option value="ltr">왼쪽 → 오른쪽 (유입)</option>
+              <option value="rtl">오른쪽 → 왼쪽 (유입)</option>
+            </select>
+          </div>
+
+          <div class="control-group slider-group">
+            <label for="linePositionSlider">
+              기준선 위치 (<span id="linePositionVal">50%</span>)
+            </label>
+            <input
+              type="range"
+              id="linePositionSlider"
+              min="15"
+              max="85"
+              value="50"
+            />
+          </div>
+
+          <div class="control-group slider-group">
+            <label for="confidenceSlider">
+              인식 민감도 (<span id="confidenceVal">55%</span>)
+            </label>
+            <input
+              type="range"
+              id="confidenceSlider"
+              min="30"
+              max="85"
+              value="55"
+            />
+          </div>
+        </div>
+      </section>
+
+      <!-- 오른쪽: KPI 통계 + 차트 + 로그 -->
+      <aside class="stats-panel">
+        <!-- KPI 카드 -->
+        <div class="kpi-grid">
+          <div class="kpi-card card kpi-in">
+            <span class="kpi-label">총 유입 방문객 (IN)</span>
+            <strong class="kpi-value" id="inCount">0</strong>
+            <span class="kpi-sub" id="todayDateLabel">오늘 기준</span>
+          </div>
+
+          <div class="kpi-card card kpi-out">
+            <span class="kpi-label">총 퇴장 인원 (OUT)</span>
+            <strong class="kpi-value" id="outCount">0</strong>
+            <span class="kpi-sub">기준선 반대 방향</span>
+          </div>
+
+          <div class="kpi-card card kpi-stay">
+            <span class="kpi-label">현재 공원 내 체류 (추정)</span>
+            <strong class="kpi-value" id="stayCount">0</strong>
+            <span class="kpi-sub">유입 - 퇴장</span>
+          </div>
+        </div>
+
+        <!-- 시간대별 유입 그래프 -->
+        <div class="card chart-card">
+          <div class="panel-header">
+            <h2>시간대별 유입 현황</h2>
+            <span class="badge">오늘 00시 ~ 23시</span>
+          </div>
+          <canvas id="hourlyChart" width="420" height="170"></canvas>
+        </div>
+
+        <!-- 실시간 감지 로그 -->
+        <div class="card log-card">
+          <div class="panel-header">
+            <h2>실시간 유입/퇴장 로그</h2>
+            <span class="badge" id="logCountBadge">0건</span>
+          </div>
+          <ul class="event-log" id="eventLog">
+            <li class="log-empty">아직 기록된 방문객 이동이 없습니다.</li>
+          </ul>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
